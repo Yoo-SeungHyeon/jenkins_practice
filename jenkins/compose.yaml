@@ -1,0 +1,61 @@
+# 공식 튜토리얼의 docker run 두 개(jenkins-docker, jenkins-blueocean)를 compose로 옮긴 것
+# 실행:  docker compose -f jenkins/compose.yaml up -d --build
+# 중지:  docker compose -f jenkins/compose.yaml down        (데이터는 볼륨에 남음)
+# 초기화: docker compose -f jenkins/compose.yaml down -v    (볼륨까지 삭제 — 모든 설정이 사라짐)
+name: jenkins
+
+services:
+  # Docker 엔진 역할 (Docker-in-Docker). Jenkins가 보내는 docker 명령을 여기서 실행한다.
+  jenkins-docker:
+    image: docker:dind
+    container_name: jenkins-docker
+    privileged: true
+    restart: unless-stopped
+    command: --storage-driver overlay2
+    environment:
+      DOCKER_TLS_CERTDIR: /certs          # dind가 TLS 인증서를 만들어 /certs/client 에 둔다
+    volumes:
+      - jenkins-docker-certs:/certs/client
+      # 빌드 컨테이너가 Jenkins workspace를 같은 경로로 마운트할 수 있도록 같은 볼륨을 공유
+      - jenkins-data:/var/jenkins_home
+    networks:
+      jenkins:
+        aliases:
+          - docker                         # Jenkins는 tcp://docker:2376 으로 접속
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /certs/client/ca.pem && docker info > /dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Jenkins 본체 (Controller)
+  jenkins:
+    build: .
+    image: myjenkins-blueocean:lts-jdk21
+    container_name: jenkins-blueocean
+    restart: on-failure
+    depends_on:
+      jenkins-docker:
+        condition: service_healthy         # dind 인증서가 준비된 뒤에 시작
+    environment:
+      DOCKER_HOST: tcp://docker:2376
+      DOCKER_CERT_PATH: /certs/client
+      DOCKER_TLS_VERIFY: "1"
+    ports:
+      - "8080:8080"                        # 웹 UI
+      - "50000:50000"                      # 에이전트 연결용
+    volumes:
+      - jenkins-data:/var/jenkins_home
+      - jenkins-docker-certs:/certs/client:ro
+    networks:
+      - jenkins
+
+volumes:
+  jenkins-data:
+    name: jenkins-data
+  jenkins-docker-certs:
+    name: jenkins-docker-certs
+
+networks:
+  jenkins:
+    name: jenkins
